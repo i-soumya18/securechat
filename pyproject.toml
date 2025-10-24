@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "securechat"
+version = "1.0.0"
+description = "Ultra-secure terminal-based chat with end-to-end encryption and decentralized networking"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.8"
+authors = [
+    {name = "SecureChat Team", email = "securechat@example.com"},
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Communications :: Chat",
+    "Topic :: Security :: Cryptography",
+]
+dependencies = [
+    "cryptography>=3.4.0",
+]
+keywords = ["chat", "encryption", "security", "terminal", "decentralized", "messaging"]
+
+[project.urls]
+Homepage = "https://github.com/securechat/securechat"
+Documentation = "https://github.com/securechat/securechat#readme"
+Repository = "https://github.com/securechat/securechat"
+"Bug Reports" = "https://github.com/securechat/securechat/issues"
+
+[project.scripts]
+securechat = "securechat.cli:main"
