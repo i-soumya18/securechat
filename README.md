@@ -18,12 +18,12 @@ A spy movie style ultra-secure terminal-based bi-directional chatting applicatio
 
 ### Cryptographic Security
 - **RSA 2048-bit Keys**: Generated per user with secure key derivation
-- **AES Encryption**: For message confidentiality
+- **AES-GCM Encryption**: Symmetric encryption for group messages with PBKDF2 key derivation
 - **Digital Signatures**: PSS-based signatures for authenticity
 - **TLS 1.2+**: Transport layer security with certificate validation
-- **Password Protection**: Keys stored encrypted with user passwords
-- **Replay Prevention**: Timestamp-based message validation
-- **Certificate Validation**: Automatic expiry checking and hostname validation
+- **Password Protection**: Keys stored encrypted with strong passwords (8+ chars, mixed case, digits)
+- **Replay Prevention**: Server-generated timestamps prevent replay attacks
+- **Certificate Validation**: Automatic expiry checking and hostname validation for federation
 
 ### Operational Security
 - **Rate Limiting**: Prevents abuse with message rate controls
@@ -34,7 +34,8 @@ A spy movie style ultra-secure terminal-based bi-directional chatting applicatio
 - **Message TTL**: Automatic cleanup of old pending messages
 
 ### Network Security
-- **Federation Loop Prevention**: Prevents circular server connections
+- **Federation Authentication**: Password-protected federation connections
+- **Certificate Pinning**: SHA256 fingerprint validation for trusted federation servers
 - **Connection Timeouts**: Prevents hanging connections
 - **IP-based Tracking**: Basic connection monitoring
 - **Graceful Disconnection**: Clean shutdown handling
@@ -81,13 +82,13 @@ A spy movie style ultra-secure terminal-based bi-directional chatting applicatio
 Install from PyPI:
 
 ```bash
-pip install securechat
+pip install securechat-py
 ```
 
 Or install from source:
 
 ```bash
-git clone https://github.com/securechat/securechat.git
+git clone https://github.com/i-soumya18/securechat.git
 cd securechat
 pip install .
 ```

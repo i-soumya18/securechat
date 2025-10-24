@@ -6,7 +6,7 @@ import ssl
 import time
 import datetime
 import logging
-from .crypto import deserialize_public_key, serialize_public_key, validate_certificate, get_certificate_expiry
+from .crypto import deserialize_public_key, serialize_public_key, validate_certificate, get_certificate_expiry, get_certificate_fingerprint, validate_certificate_pin
 from .database import SecureChatDatabase
 
 class SecureChatServer:
@@ -34,6 +34,8 @@ class SecureChatServer:
         self.max_message_size = self.db.get_config('max_message_size', 1024 * 1024)  # 1MB
         self.federation_timeout = self.db.get_config('federation_timeout', 30)
         self.message_ttl = self.db.get_config('message_ttl_days', 7) * 24 * 3600
+        self.federation_password = self.db.get_config('federation_password', 'default_federation_password')  # TODO: Change this!
+        self.pinned_certificates = self.db.get_config('pinned_certificates', [])  # List of SHA256 fingerprints
         
         self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         
@@ -46,7 +48,8 @@ class SecureChatServer:
         self.lock = threading.Lock()
         
         # Rate limiting
-        self.last_message_times = {}  # username -> last_message_timestamp
+        self.last_message_times = {}  # username -> last_message_timestamp for replay prevention
+        self.rate_limits = {}  # username -> {'count': int, 'window_start': float}
         
         self.logger.info(f"Server initialized on {host}:{port} with database: {db_path}")
         
@@ -129,14 +132,20 @@ class SecureChatServer:
             username = msg['username']
             
             # Validate username (prevent injection attacks)
-            if not username or not isinstance(username, str) or len(username) > 50:
+            if not username or not isinstance(username, str) or len(username) > 50 or not username.isalnum():
+                client_socket.send(json.dumps({'type': 'error', 'message': 'Invalid username'}).encode())
                 return
             if username in self.clients:
                 client_socket.send(json.dumps({'type': 'error', 'message': 'Username already taken'}).encode())
                 return
                 
             pub_key_pem = msg['pub_key']
-            pub_key = deserialize_public_key(pub_key_pem)
+            if not isinstance(pub_key_pem, str) or len(pub_key_pem) > 10000:  # Reasonable limit for PEM
+                return
+            try:
+                pub_key = deserialize_public_key(pub_key_pem)
+            except Exception:
+                return
             
             # Store user in database
             if not self.db.add_user(username, pub_key_pem, self.server_id):
@@ -179,16 +188,23 @@ class SecureChatServer:
                 if not data:
                     break
                     
-                # Rate limiting: max 10 messages per second
+                # Rate limiting: max 10 messages per second per user
                 current_time = time.time()
-                if current_time - last_message_time < 0.1:
-                    message_count += 1
-                    if message_count > 10:
+                with self.lock:
+                    if username not in self.rate_limits:
+                        self.rate_limits[username] = {'count': 0, 'window_start': current_time}
+                    
+                    user_rate = self.rate_limits[username]
+                    # Reset window if more than 1 second has passed
+                    if current_time - user_rate['window_start'] >= 1.0:
+                        user_rate['count'] = 0
+                        user_rate['window_start'] = current_time
+                    
+                    if user_rate['count'] >= 10:
                         self.logger.warning(f"Rate limit exceeded for {username} from {client_ip}")
                         break
-                else:
-                    message_count = 1
-                    last_message_time = current_time
+                    
+                    user_rate['count'] += 1
                 
                 if len(data) > self.max_message_size:
                     print(f"Message too large from {username}")
@@ -201,10 +217,20 @@ class SecureChatServer:
                     continue
                     
                 # Validate message structure
-                if not isinstance(msg, dict) or 'type' not in msg:
+                required_fields = ['type']
+                if not isinstance(msg, dict) or not all(field in msg for field in required_fields):
                     continue
                     
                 if msg['type'] == 'message':
+                    required_msg_fields = ['to', 'encrypted', 'signature']
+                    if not all(field in msg for field in required_msg_fields):
+                        continue
+                    if not isinstance(msg['to'], str) or len(msg['to']) > 100:
+                        continue
+                    if not isinstance(msg['encrypted'], str) or len(msg['encrypted']) > self.max_message_size:
+                        continue
+                    if not isinstance(msg['signature'], str) or len(msg['signature']) > 10000:
+                        continue
                     self.handle_message(username, msg)
                 elif msg['type'] == 'group':
                     self.handle_group_action(username, msg)
@@ -232,24 +258,25 @@ class SecureChatServer:
         to = msg['to']
         encrypted = base64.b64decode(msg['encrypted'])
         signature = base64.b64decode(msg['signature'])
-        timestamp = msg.get('timestamp', int(time.time() * 1000))
-        message_id = msg.get('id', f"{from_user}_{timestamp}")
+        # Use server-generated timestamp instead of client-provided
+        server_timestamp = int(time.time() * 1000)
+        message_id = msg.get('id', f"{from_user}_{server_timestamp}")
         
         # Replay prevention: check timestamp is not too old or duplicate
         current_time = int(time.time() * 1000)
         with self.lock:
             last_time = self.last_message_times.get(from_user, 0)
-            if timestamp <= last_time or abs(current_time - timestamp) > 300000:  # 5 minutes tolerance
-                self.logger.warning(f"Rejected replayed or stale message from {from_user}: timestamp {timestamp}, last {last_time}")
+            if server_timestamp <= last_time or abs(current_time - server_timestamp) > 300000:  # 5 minutes tolerance
+                self.logger.warning(f"Rejected replayed or stale message from {from_user}: timestamp {server_timestamp}, last {last_time}")
                 return
-            self.last_message_times[from_user] = timestamp
+            self.last_message_times[from_user] = server_timestamp
             
         # Store message in database
         expires_at = time.time() + self.message_ttl if self.message_ttl > 0 else None
         if not self.db.store_message(message_id, from_user, to if not to.startswith('group:') else None,
                                    to[6:] if to.startswith('group:') else None,
                                    base64.b64encode(encrypted).decode(),
-                                   base64.b64encode(signature).decode(), timestamp / 1000, expires_at):
+                                   base64.b64encode(signature).decode(), server_timestamp / 1000, expires_at):
             self.logger.error(f"Failed to store message {message_id}")
             return
             
@@ -270,7 +297,8 @@ class SecureChatServer:
                                 fed_socket, _ = self.federated_servers[target_server]
                                 try:
                                     fed_socket.send(json.dumps({'type': 'message', 'from': from_user, 'to': to, 'encrypted': base64.b64encode(encrypted).decode(), 'signature': base64.b64encode(signature).decode()}).encode())
-                                except:
+                                except (OSError, BrokenPipeError):
+                                    # Federation server disconnected
                                     pass
         else:
             with self.lock:
@@ -327,7 +355,8 @@ class SecureChatServer:
         for u, (s, _) in self.clients.items():
             try:
                 s.send(json.dumps(msg).encode())
-            except:
+            except (OSError, BrokenPipeError):
+                # Client disconnected, will be cleaned up by handle_client
                 pass
 
     def listen_for_federation(self):
@@ -361,6 +390,11 @@ class SecureChatServer:
                 return
             
             if msg.get('type') == 'federation_handshake':
+                # Check federation password
+                if msg.get('federation_password') != self.federation_password:
+                    print(f"Invalid federation password from {client_socket.getpeername()}")
+                    return
+                    
                 remote_server_id = msg['server_id']
                 remote_host = msg['host']
                 remote_port = msg['port']
@@ -440,7 +474,8 @@ class SecureChatServer:
                         fed_socket, _ = self.federated_servers[target_server]
                         try:
                             fed_socket.send(json.dumps(msg).encode())
-                        except:
+                        except (OSError, BrokenPipeError):
+                            # Federation server disconnected
                             pass
 
     def connect_to_federated_server(self, remote_host, remote_port):
@@ -455,8 +490,9 @@ class SecureChatServer:
         
         try:
             context = ssl.create_default_context()
-            context.check_hostname = False
-            context.verify_mode = ssl.CERT_NONE
+            # Enable certificate validation for federation
+            context.check_hostname = True
+            context.verify_mode = ssl.CERT_REQUIRED
             
             federation_socket = context.wrap_socket(
                 socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -464,12 +500,33 @@ class SecureChatServer:
             federation_socket.settimeout(self.federation_timeout)
             federation_socket.connect((remote_host, remote_port + 1))  # Federation port
             
+            # Validate certificate pinning if configured
+            if self.pinned_certificates:
+                try:
+                    peer_cert_der = federation_socket.getpeercert(binary_form=True)
+                    if peer_cert_der:
+                        peer_cert_pem = ssl.DER_cert_to_PEM_cert(peer_cert_der).encode()
+                        pin_valid, pin_reason = validate_certificate_pin(peer_cert_pem.decode(), self.pinned_certificates)
+                        if not pin_valid:
+                            print(f"Certificate pinning failed: {pin_reason}")
+                            federation_socket.close()
+                            return
+                    else:
+                        print("No peer certificate received")
+                        federation_socket.close()
+                        return
+                except Exception as e:
+                    print(f"Certificate pinning check error: {e}")
+                    federation_socket.close()
+                    return
+            
             # Send handshake
             handshake = {
                 'type': 'federation_handshake',
                 'server_id': self.server_id,
                 'host': self.host,
                 'port': self.port,
+                'federation_password': self.federation_password,
                 'users': {u: serialize_public_key(pk) for u, (_, pk) in self.clients.items()}
             }
             federation_socket.send(json.dumps(handshake).encode())
@@ -520,7 +577,8 @@ class SecureChatServer:
                     self.handle_federated_message(msg, server_id)
                 except json.JSONDecodeError:
                     continue
-        except:
+        except (OSError, ConnectionError):
+            # Federation server disconnected
             pass
         finally:
             with self.lock:
@@ -546,6 +604,14 @@ class SecureChatServer:
                     self.last_message_times = {
                         u: t for u, t in self.last_message_times.items() 
                         if t > cutoff_time
+                    }
+                
+                # Clean up rate limiting data for inactive users
+                if len(self.rate_limits) > 1000:
+                    cutoff_time = current_time - 3600  # 1 hour ago
+                    self.rate_limits = {
+                        u: data for u, data in self.rate_limits.items()
+                        if data['window_start'] > cutoff_time
                     }
                 
                 stats = self.db.get_stats()

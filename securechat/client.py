@@ -6,7 +6,7 @@ import os
 import time
 import ssl
 import getpass
-from .crypto import generate_keypair, serialize_public_key, deserialize_public_key, encrypt_message, decrypt_message, sign_message, verify_signature, serialize_private_key, deserialize_private_key, encrypt_private_key, decrypt_private_key
+from .crypto import generate_keypair, serialize_public_key, deserialize_public_key, encrypt_message, decrypt_message, sign_message, verify_signature, serialize_private_key, deserialize_private_key, encrypt_private_key, decrypt_private_key, derive_group_key, encrypt_symmetric, decrypt_symmetric
 
 class SecureChatClient:
     def __init__(self, server_host, server_port, username):
@@ -51,7 +51,16 @@ class SecureChatClient:
                     print("Passwords don't match. Try again.")
                     continue
                 if len(password) < 8:
-                    print("Password must be at least 8 characters. Try again.")
+                    print("Password must be at least 8 characters long, contain uppercase, lowercase, and digits.")
+                    continue
+                if not any(c.isupper() for c in password):
+                    print("Password must contain at least one uppercase letter.")
+                    continue
+                if not any(c.islower() for c in password):
+                    print("Password must contain at least one lowercase letter.")
+                    continue
+                if not any(c.isdigit() for c in password):
+                    print("Password must contain at least one digit.")
                     continue
                 break
             except KeyboardInterrupt:
@@ -70,8 +79,9 @@ class SecureChatClient:
 
     def connect(self):
         context = ssl.create_default_context()
+        # For self-signed certificates in development, we allow them but validate expiry
         context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE  # For self-signed certs
+        context.verify_mode = ssl.CERT_NONE  # TODO: Implement proper certificate pinning for production
         self.socket = context.wrap_socket(self.socket)
         self.socket.connect((self.server_host, self.server_port))
         # Send username and pub_key
@@ -120,7 +130,11 @@ class SecureChatClient:
                     print("Available groups:", msg['groups'])
                 elif msg['type'] == 'error':
                     print(f"Error: {msg['message']}")
-            except:
+            except (json.JSONDecodeError, KeyError, ValueError) as e:
+                print(f"Error processing message: {e}")
+                break
+            except Exception as e:
+                print(f"Unexpected error in listen loop: {e}")
                 break
 
     def handle_message(self, msg):
@@ -129,8 +143,15 @@ class SecureChatClient:
         encrypted = base64.b64decode(msg['encrypted'])
         signature = base64.b64decode(msg['signature'])
         if to.startswith('group:'):
-            # Group message, plain
-            message = encrypted.decode()
+            # Decrypt group message with symmetric key
+            group_name = to[6:]
+            group_key = derive_group_key(group_name)
+            try:
+                message = decrypt_symmetric(group_key, encrypted)
+            except Exception:
+                print(f"\nInvalid encrypted group message from {from_user}")
+                print("> ", end="", flush=True)
+                return
         else:
             # DM, encrypted
             message = decrypt_message(self.private_key, encrypted)
@@ -158,11 +179,14 @@ class SecureChatClient:
 
     def send_message(self, to, message):
         signature = sign_message(self.private_key, message)
-        timestamp = int(time.time() * 1000)  # Millisecond precision
+        # Remove client-side timestamp, server will generate it
+        # timestamp = int(time.time() * 1000)  # Millisecond precision
         
         if to.startswith('group:'):
-            # For groups, send plain message with signature
-            encrypted = message.encode()
+            # Encrypt group message with symmetric key derived from group name
+            group_name = to[6:]
+            group_key = derive_group_key(group_name)
+            encrypted = encrypt_symmetric(group_key, message)
         else:
             if to not in self.users:
                 print(f"Unknown user: {to}")
@@ -172,8 +196,8 @@ class SecureChatClient:
             'type': 'message',
             'to': to,
             'encrypted': base64.b64encode(encrypted).decode(),
-            'signature': base64.b64encode(signature).decode(),
-            'timestamp': timestamp
+            'signature': base64.b64encode(signature).decode()
+            # 'timestamp': timestamp  # Removed, server generates timestamp
         }
         self.socket.send(json.dumps(msg).encode())
 

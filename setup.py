@@ -4,14 +4,14 @@ with open("README.md", "r", encoding="utf-8") as fh:
     long_description = fh.read()
 
 setup(
-    name='securechat',
-    version='1.0.0',
-    author='SecureChat Team',
-    author_email='securechat@example.com',
+    name='securechat-py',
+    version='1.0.2',
+    author='Soumyaranjan Sahoo',
+    author_email='sahoosoumya242004@gmail.com',
     description='Ultra-secure terminal-based chat with end-to-end encryption and decentralized networking',
     long_description=long_description,
     long_description_content_type="text/markdown",
-    url='https://github.com/securechat/securechat',
+    url='https://github.com/i-soumya18/securechat',
     packages=find_packages(),
     classifiers=[
         'Development Status :: 5 - Production/Stable',
@@ -37,8 +37,8 @@ setup(
     },
     keywords='chat encryption security terminal decentralized messaging',
     project_urls={
-        'Bug Reports': 'https://github.com/securechat/securechat/issues',
-        'Source': 'https://github.com/securechat/securechat',
-        'Documentation': 'https://github.com/securechat/securechat#readme',
+        'Bug Reports': 'https://github.com/i-soumya18/securechat/issues',
+        'Source': 'https://github.com/i-soumya18/securechat',
+        'Documentation': 'https://github.com/i-soumya18/securechat#readme',
     },
 )

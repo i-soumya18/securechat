@@ -1,6 +1,9 @@
 import json
+import os
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa, padding
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.backends import default_backend
 from cryptography import x509
 from cryptography.x509.oid import NameOID
@@ -167,6 +170,25 @@ def validate_certificate(cert_pem, hostname=None):
     except Exception as e:
         return False, f"Certificate parsing error: {e}"
 
+def get_certificate_fingerprint(cert_pem, hash_algorithm=hashes.SHA256()):
+    """Get certificate fingerprint"""
+    try:
+        cert = x509.load_pem_x509_certificate(cert_pem.encode(), default_backend())
+        fingerprint = cert.fingerprint(hash_algorithm)
+        return fingerprint.hex()
+    except Exception as e:
+        return None
+
+def validate_certificate_pin(cert_pem, expected_fingerprints):
+    """Validate certificate against pinned fingerprints"""
+    if not expected_fingerprints:
+        return True, "No pins configured"
+    
+    fingerprint = get_certificate_fingerprint(cert_pem)
+    if fingerprint and fingerprint in expected_fingerprints:
+        return True, "Certificate pinned"
+    return False, f"Certificate fingerprint {fingerprint} not in pinned list"
+
 def get_certificate_expiry(cert_pem):
     """Get certificate expiry date"""
     try:
@@ -174,3 +196,30 @@ def get_certificate_expiry(cert_pem):
         return cert.not_valid_after_utc
     except:
         return None
+
+def derive_group_key(group_name, master_key=b'securechat_master_key'):
+    """Derive a symmetric key for group encryption"""
+    kdf = PBKDF2HMAC(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=group_name.encode(),
+        iterations=100000,
+    )
+    return kdf.derive(master_key)
+
+def encrypt_symmetric(key, plaintext):
+    """Encrypt with AES-GCM"""
+    iv = os.urandom(12)
+    cipher = Cipher(algorithms.AES(key), modes.GCM(iv))
+    encryptor = cipher.encryptor()
+    ciphertext = encryptor.update(plaintext.encode()) + encryptor.finalize()
+    return iv + encryptor.tag + ciphertext
+
+def decrypt_symmetric(key, ciphertext):
+    """Decrypt with AES-GCM"""
+    iv = ciphertext[:12]
+    tag = ciphertext[12:28]
+    encrypted_data = ciphertext[28:]
+    cipher = Cipher(algorithms.AES(key), modes.GCM(iv, tag))
+    decryptor = cipher.decryptor()
+    return (decryptor.update(encrypted_data) + decryptor.finalize()).decode()

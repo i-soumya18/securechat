@@ -1,16 +1,20 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling >= 1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["securechat"]
 
 [project]
-name = "securechat"
-version = "1.0.0"
+name = "securechat-py"
+version = "1.0.2"
 description = "Ultra-secure terminal-based chat with end-to-end encryption and decentralized networking"
 readme = "README.md"
 license = {text = "MIT"}
+license-files = ["LICENSE"]
 requires-python = ">=3.8"
 authors = [
-    {name = "SecureChat Team", email = "securechat@example.com"},
+    {name = "Soumyaranjan sahoo", email = "sahoosoumya242004@gmail.com"},
 ]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
@@ -33,10 +37,10 @@ dependencies = [
 keywords = ["chat", "encryption", "security", "terminal", "decentralized", "messaging"]
 
 [project.urls]
-Homepage = "https://github.com/securechat/securechat"
-Documentation = "https://github.com/securechat/securechat#readme"
-Repository = "https://github.com/securechat/securechat"
-"Bug Reports" = "https://github.com/securechat/securechat/issues"
+Homepage = "https://github.com/i-soumya18/securechat"
+Documentation = "https://github.com/i-soumya18/securechat#readme"
+Repository = "https://github.com/i-soumya18/securechat"
+"Bug Reports" = "https://github.com/i-soumya18/securechat/issues"
 
 [project.scripts]
 securechat = "securechat.cli:main"
