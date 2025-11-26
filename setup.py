@@ -5,7 +5,7 @@ with open("README.md", "r", encoding="utf-8") as fh:
 
 setup(
     name='securechat-py',
-    version='1.0.2',
+    version='1.0.3',
     author='Soumyaranjan Sahoo',
     author_email='sahoosoumya242004@gmail.com',
     description='Ultra-secure terminal-based chat with end-to-end encryption and decentralized networking',
@@ -33,6 +33,7 @@ setup(
     entry_points={
         'console_scripts': [
             'securechat=securechat.cli:main',
+            'securechat-gui=securechat.gui:main',
         ],
     },
     keywords='chat encryption security terminal decentralized messaging',

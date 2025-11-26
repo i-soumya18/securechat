@@ -34,7 +34,20 @@ class SecureChatServer:
         self.max_message_size = self.db.get_config('max_message_size', 1024 * 1024)  # 1MB
         self.federation_timeout = self.db.get_config('federation_timeout', 30)
         self.message_ttl = self.db.get_config('message_ttl_days', 7) * 24 * 3600
-        self.federation_password = self.db.get_config('federation_password', 'default_federation_password')  # TODO: Change this!
+        
+        self.federation_password = self.db.get_config('federation_password', None)
+        if not self.federation_password or self.federation_password == 'default_federation_password':
+            # Generate a random password
+            import secrets
+            import string
+            alphabet = string.ascii_letters + string.digits + "!@#$%^&*"
+            self.federation_password = ''.join(secrets.choice(alphabet) for i in range(32))
+            self.db.set_config('federation_password', self.federation_password)
+            print(f"\n{'='*60}")
+            print(f"GENERATED NEW FEDERATION PASSWORD: {self.federation_password}")
+            print(f"Save this password to configure other servers to federate with this one.")
+            print(f"{'='*60}\n")
+            
         self.pinned_certificates = self.db.get_config('pinned_certificates', [])  # List of SHA256 fingerprints
         
         self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

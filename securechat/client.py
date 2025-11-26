@@ -16,19 +16,21 @@ class SecureChatClient:
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.users = {}  # username -> pub_key
         self.groups = set()  # user's groups
+        self.group_keys = {} # group_name -> password
         self.private_key = None
         self.public_key = None
         self.connected = False
+        self.password = None # Store password in memory for session to save group keys
         self.load_or_generate_keys()
 
     def load_or_generate_keys(self):
         key_file = f"{self.username}_keys.json"
         if os.path.exists(key_file):
             try:
-                password = getpass.getpass("Enter password for key decryption: ")
+                self.password = getpass.getpass("Enter password for key decryption: ")
                 with open(key_file, 'r') as f:
                     data = json.load(f)
-                self.private_key = decrypt_private_key(data['private'], password)
+                self.private_key = decrypt_private_key(data['private'], self.password)
                 self.public_key = deserialize_public_key(data['public'])
                 print("Keys loaded successfully")
             except Exception as e:
@@ -41,6 +43,8 @@ class SecureChatClient:
                 self._generate_new_keys()
         else:
             self._generate_new_keys()
+        
+        self.load_group_keys()
     
     def _generate_new_keys(self):
         while True:
@@ -62,6 +66,7 @@ class SecureChatClient:
                 if not any(c.isdigit() for c in password):
                     print("Password must contain at least one digit.")
                     continue
+                self.password = password
                 break
             except KeyboardInterrupt:
                 print("\nKey generation cancelled")
@@ -69,7 +74,7 @@ class SecureChatClient:
                 
         self.private_key, self.public_key = generate_keypair()
         data = {
-            'private': encrypt_private_key(self.private_key, password),
+            'private': encrypt_private_key(self.private_key, self.password),
             'public': serialize_public_key(self.public_key)
         }
         key_file = f"{self.username}_keys.json"
@@ -77,11 +82,99 @@ class SecureChatClient:
             json.dump(data, f)
         print(f"Keys generated and saved to {key_file}")
 
+    def load_group_keys(self):
+        self.group_keys_file = f"{self.username}_group_keys.enc"
+        if os.path.exists(self.group_keys_file):
+            try:
+                with open(self.group_keys_file, 'rb') as f:
+                    encrypted_data = f.read()
+                
+                # Derive key from password
+                key = derive_group_key("group_keys_storage", self.password)
+                json_data = decrypt_symmetric(key, encrypted_data)
+                self.group_keys = json.loads(json_data)
+                print(f"Loaded {len(self.group_keys)} group keys")
+            except Exception as e:
+                print(f"Failed to load group keys: {e}")
+                self.group_keys = {}
+        else:
+            self.group_keys = {}
+
+    def save_group_keys(self):
+        if not hasattr(self, 'group_keys_file'):
+            self.group_keys_file = f"{self.username}_group_keys.enc"
+            
+        try:
+            json_data = json.dumps(self.group_keys)
+            key = derive_group_key("group_keys_storage", self.password)
+            encrypted_data = encrypt_symmetric(key, json_data)
+            
+            with open(self.group_keys_file, 'wb') as f:
+                f.write(encrypted_data)
+            # print("Group keys saved")
+        except Exception as e:
+            print(f"Failed to save group keys: {e}")
+
     def connect(self):
+        # Load trusted certs
+        trusted_certs_file = "trusted_certs.json"
+        trusted_certs = {}
+        if os.path.exists(trusted_certs_file):
+            try:
+                with open(trusted_certs_file, 'r') as f:
+                    trusted_certs = json.load(f)
+            except:
+                pass
+
         context = ssl.create_default_context()
-        # For self-signed certificates in development, we allow them but validate expiry
         context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE  # TODO: Implement proper certificate pinning for production
+        context.verify_mode = ssl.CERT_NONE
+        
+        # Create a temporary socket to fetch certificate
+        print(f"Connecting to {self.server_host}:{self.server_port}...")
+        try:
+            temp_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            temp_sock = context.wrap_socket(temp_sock)
+            temp_sock.connect((self.server_host, self.server_port))
+            der_cert = temp_sock.getpeercert(binary_form=True)
+            temp_sock.close()
+            
+            if der_cert:
+                pem_cert = ssl.DER_cert_to_PEM_cert(der_cert)
+                fingerprint = get_certificate_fingerprint(pem_cert)
+                
+                server_id = f"{self.server_host}:{self.server_port}"
+                if server_id in trusted_certs:
+                    if trusted_certs[server_id] != fingerprint:
+                        print(f"\n!!! SECURITY WARNING !!!")
+                        print(f"Server certificate fingerprint changed for {server_id}!")
+                        print(f"Expected: {trusted_certs[server_id]}")
+                        print(f"Received: {fingerprint}")
+                        print("This could be a Man-in-the-Middle attack!")
+                        choice = input("Abort connection? (y/n): ")
+                        if choice.lower() != 'n':
+                            return
+                else:
+                    print(f"\nFirst time connecting to {server_id}")
+                    print(f"Server certificate fingerprint: {fingerprint}")
+                    choice = input("Do you trust this server? (yes/no): ")
+                    if choice.lower() == 'yes':
+                        trusted_certs[server_id] = fingerprint
+                        with open(trusted_certs_file, 'w') as f:
+                            json.dump(trusted_certs, f)
+                    else:
+                        print("Connection aborted.")
+                        return
+            else:
+                print("No certificate received from server.")
+                return
+
+        except Exception as e:
+            print(f"Failed to verify server certificate: {e}")
+            return
+
+        # Now connect for real
+        self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.socket = context.wrap_socket(self.socket)
         self.socket.connect((self.server_host, self.server_port))
         # Send username and pub_key
@@ -145,11 +238,17 @@ class SecureChatClient:
         if to.startswith('group:'):
             # Decrypt group message with symmetric key
             group_name = to[6:]
-            group_key = derive_group_key(group_name)
-            try:
-                message = decrypt_symmetric(group_key, encrypted)
-            except Exception:
-                print(f"\nInvalid encrypted group message from {from_user}")
+            if group_name in self.group_keys:
+                group_password = self.group_keys[group_name]
+                group_key = derive_group_key(group_name, group_password)
+                try:
+                    message = decrypt_symmetric(group_key, encrypted)
+                except Exception:
+                    print(f"\nInvalid encrypted group message from {from_user} (wrong password?)")
+                    print("> ", end="", flush=True)
+                    return
+            else:
+                print(f"\nReceived message for group '{group_name}' but no password stored.")
                 print("> ", end="", flush=True)
                 return
         else:
@@ -185,7 +284,11 @@ class SecureChatClient:
         if to.startswith('group:'):
             # Encrypt group message with symmetric key derived from group name
             group_name = to[6:]
-            group_key = derive_group_key(group_name)
+            if group_name not in self.group_keys:
+                print(f"You don't have the password for group '{group_name}'")
+                return
+            group_password = self.group_keys[group_name]
+            group_key = derive_group_key(group_name, group_password)
             encrypted = encrypt_symmetric(group_key, message)
         else:
             if to not in self.users:
@@ -224,6 +327,10 @@ class SecureChatClient:
                     if len(parts) >= 3:
                         action = parts[1]
                         name = parts[2]
+                        if action in ['create', 'join']:
+                            password = getpass.getpass(f"Enter password for group '{name}': ")
+                            self.group_keys[name] = password
+                            self.save_group_keys()
                         self.send_group_action(action, name)
                     else:
                         print("Format: group <create|join|leave|list> name")

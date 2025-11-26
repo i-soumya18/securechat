@@ -197,15 +197,16 @@ def get_certificate_expiry(cert_pem):
     except:
         return None
 
-def derive_group_key(group_name, master_key=b'securechat_master_key'):
-    """Derive a symmetric key for group encryption"""
+def derive_group_key(group_name, password):
+    """Derive a symmetric key for group encryption using password"""
     kdf = PBKDF2HMAC(
         algorithm=hashes.SHA256(),
         length=32,
         salt=group_name.encode(),
         iterations=100000,
+        backend=default_backend()
     )
-    return kdf.derive(master_key)
+    return kdf.derive(password.encode())
 
 def encrypt_symmetric(key, plaintext):
     """Encrypt with AES-GCM"""
